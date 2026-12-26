@@ -1,0 +1,438 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net — deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Hardened Primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function isOwner(uid) { return isSignedIn() && request.auth.uid == uid; }
+    function isAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'ominet2031@gmail.com'
+      );
+    }
+    function isOrgMember(orgId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/organisations/$(orgId)/members/$(request.auth.uid));
+    }
+    function getOrgMemberRole(orgId) {
+      return get(/databases/$(database)/documents/organisations/$(orgId)/members/$(request.auth.uid)).data.role;
+    }
+    function isOrgAdmin(orgId) {
+      return isOrgMember(orgId) && getOrgMemberRole(orgId) == 'admin';
+    }
+    function isOrgApprover(orgId) {
+      return isOrgMember(orgId) && (getOrgMemberRole(orgId) in ['admin', 'executive', 'reviewer', 'secretary']);
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidOrganisation(data) {
+      return data.keys().hasAll(['name', 'code', 'ownerId', 'retentionYears', 'externalSharingAllowed', 'aiAssistEnabled', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'code', 'ownerId', 'letterheadLine1', 'letterheadLine2', 'retentionYears', 'externalSharingAllowed', 'aiAssistEnabled', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 24 && data.code.matches('^[A-Z0-9\\-]+$') &&
+        data.ownerId is string && data.ownerId.size() <= 128 &&
+        (!('letterheadLine1' in data) || (data.letterheadLine1 is string && data.letterheadLine1.size() <= 160)) &&
+        (!('letterheadLine2' in data) || (data.letterheadLine2 is string && data.letterheadLine2.size() <= 200)) &&
+        data.retentionYears is number && data.retentionYears >= 1 && data.retentionYears <= 100 &&
+        data.externalSharingAllowed is bool &&
+        data.aiAssistEnabled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'role', 'department', 'active', 'joinedAt']) &&
+        data.keys().hasOnly(['userId', 'displayName', 'role', 'department', 'active', 'joinedAt']) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.role in ['admin', 'executive', 'secretary', 'finance', 'reviewer', 'staff'] &&
+        data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+        data.active is bool &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidUserPublic(data) {
+      return data.keys().hasAll(['displayName', 'updatedAt']) &&
+        data.keys().hasOnly(['displayName', 'activeOrgId', 'department', 'updatedAt']) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        (!('activeOrgId' in data) || (data.activeOrgId is string && data.activeOrgId.size() <= 128)) &&
+        (!('department' in data) || (data.department is string && data.department.size() <= 80)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['email', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'updatedAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOfficeDocument(data) {
+      return data.keys().hasAll([
+          'orgId', 'kind', 'title', 'referenceNumber', 'department', 'moduleLink',
+          'status', 'ownerId', 'ownerName', 'updatedBy', 'updatedByName',
+          'versionNumber', 'isArchived', 'isLocked', 'retentionYears',
+          'collaboratorIds', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgId', 'kind', 'title', 'referenceNumber', 'department', 'moduleLink',
+          'status', 'ownerId', 'ownerName', 'updatedBy', 'updatedByName',
+          'versionNumber', 'isArchived', 'isLocked', 'summary', 'bodyContent',
+          'metadata', 'linkedDocId', 'retentionYears', 'collaboratorIds',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.orgId is string && data.orgId.size() >= 1 && data.orgId.size() <= 128 && data.orgId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.kind in ['word', 'sheet', 'pdf'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.referenceNumber is string && data.referenceNumber.size() <= 64 &&
+        data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+        data.moduleLink in ['Documents', 'Correspondence', 'Executive Desk', 'Secretary Desk', 'Approvals', 'Tasks', 'Meetings', 'Finance', 'Reports', 'Archive', 'CORTEXA Connect'] &&
+        data.status in ['Draft', 'Internal Review', 'Revision', 'Approval', 'Finalisation', 'Distribution', 'Archive'] &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 100 &&
+        data.versionNumber is number && data.versionNumber >= 1 && data.versionNumber <= 100000 &&
+        data.isArchived is bool &&
+        data.isLocked is bool &&
+        (!('summary' in data) || (data.summary is string && data.summary.size() <= 400)) &&
+        (!('bodyContent' in data) || (data.bodyContent is string && data.bodyContent.size() <= 450000)) &&
+        (!('metadata' in data) || data.metadata is map) &&
+        (!('linkedDocId' in data) || (data.linkedDocId is string && data.linkedDocId.size() <= 128)) &&
+        data.retentionYears is number && data.retentionYears >= 1 && data.retentionYears <= 100 &&
+        data.collaboratorIds is list && data.collaboratorIds.size() >= 1 && data.collaboratorIds.size() <= 20 &&
+        data.collaboratorIds[0] is string &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVersion(data) {
+      return data.keys().hasAll(['orgId', 'versionNumber', 'label', 'authorId', 'authorName', 'bodyContent', 'createdAt']) &&
+        data.keys().hasOnly(['orgId', 'versionNumber', 'label', 'authorId', 'authorName', 'bodyContent', 'summary', 'createdAt']) &&
+        data.orgId is string && data.orgId.size() >= 1 && data.orgId.size() <= 128 &&
+        data.versionNumber is number && data.versionNumber >= 1 && data.versionNumber <= 100000 &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+        data.authorId is string && data.authorId == request.auth.uid &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
+        data.bodyContent is string && data.bodyContent.size() <= 450000 &&
+        (!('summary' in data) || (data.summary is string && data.summary.size() <= 300)) &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll(['orgId', 'authorId', 'authorName', 'text', 'visibility', 'kind', 'resolved', 'createdAt']) &&
+        data.keys().hasOnly(['orgId', 'authorId', 'authorName', 'text', 'anchorRef', 'visibility', 'kind', 'resolved', 'createdAt']) &&
+        data.orgId is string && data.orgId.size() >= 1 && data.orgId.size() <= 128 &&
+        data.authorId is string && data.authorId.size() <= 128 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+        (!('anchorRef' in data) || (data.anchorRef is string && data.anchorRef.size() <= 120)) &&
+        data.visibility in ['internal', 'external'] &&
+        data.kind in ['comment', 'suggestion'] &&
+        data.resolved is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidApproval(data) {
+      return data.keys().hasAll(['orgId', 'actorId', 'actorName', 'fromStatus', 'toStatus', 'decision', 'createdAt']) &&
+        data.keys().hasOnly(['orgId', 'actorId', 'actorName', 'actorRole', 'fromStatus', 'toStatus', 'decision', 'note', 'createdAt']) &&
+        data.orgId is string && data.orgId.size() >= 1 && data.orgId.size() <= 128 &&
+        data.actorId is string && data.actorId == request.auth.uid &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100 &&
+        (!('actorRole' in data) || (data.actorRole is string && data.actorRole.size() <= 40)) &&
+        data.fromStatus is string && data.fromStatus.size() <= 40 &&
+        data.toStatus is string && data.toStatus.size() <= 40 &&
+        data.decision in ['submitted', 'revision_requested', 'approved', 'distributed', 'archived'] &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 1000)) &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidAudit(data) {
+      return data.keys().hasAll(['orgId', 'actorId', 'actorName', 'action', 'detail', 'createdAt']) &&
+        data.keys().hasOnly(['orgId', 'actorId', 'actorName', 'action', 'detail', 'createdAt']) &&
+        data.orgId is string && data.orgId.size() >= 1 && data.orgId.size() <= 128 &&
+        data.actorId is string && data.actorId == request.auth.uid &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 64 &&
+        data.detail is string && data.detail.size() <= 400 &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidCorrespondence(data) {
+      return data.keys().hasAll(['orgId', 'direction', 'referenceNumber', 'subject', 'counterparty', 'department', 'status', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['orgId', 'direction', 'referenceNumber', 'subject', 'counterparty', 'department', 'status', 'linkedDocId', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.orgId is string && data.orgId.size() >= 1 && data.orgId.size() <= 128 &&
+        data.direction in ['incoming', 'outgoing'] &&
+        data.referenceNumber is string && data.referenceNumber.size() >= 1 && data.referenceNumber.size() <= 64 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200 &&
+        data.counterparty is string && data.counterparty.size() >= 1 && data.counterparty.size() <= 160 &&
+        data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+        data.status in ['Logged', 'Draft Reply', 'In Review', 'Approved', 'Dispatched', 'Archived'] &&
+        (!('linkedDocId' in data) || (data.linkedDocId is string && data.linkedDocId.size() <= 128)) &&
+        data.ownerId is string && data.ownerId.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---- Admins Marker ----
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    // ---- Users (Split Collection PII Isolation) ----
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId) &&
+        isValidUserPublic(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isOwner(userId) &&
+        isValidUserPublic(incoming()) && incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeOrgId', 'department', 'updatedAt']);
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if false;
+        allow create: if isVerified() && isValidId(userId) && isValidId(docId) && isOwner(userId) &&
+          isValidUserPrivate(incoming()) && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(docId) && isOwner(userId) &&
+          isValidUserPrivate(incoming()) && incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    // ---- Organisations (Tenant Root) ----
+    match /organisations/{orgId} {
+      allow get: if isSignedIn() && isValidId(orgId) && (isOrgMember(orgId) || isAdmin());
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(orgId) &&
+        isValidOrganisation(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(orgId) &&
+        isValidOrganisation(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isOrgAdmin(orgId) || existing().ownerId == request.auth.uid || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'letterheadLine1', 'letterheadLine2', 'retentionYears',
+          'externalSharingAllowed', 'aiAssistEnabled', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /members/{memberId} {
+        allow get: if isSignedIn() && isValidId(orgId) && isValidId(memberId) && (isOwner(memberId) || isOrgMember(orgId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(orgId) && (isOrgMember(orgId) || isAdmin());
+        allow create: if isVerified() && isValidId(orgId) && isValidId(memberId) &&
+          isValidMember(incoming()) &&
+          incoming().joinedAt == request.time &&
+          (
+            (memberId == request.auth.uid && incoming().userId == request.auth.uid && incoming().role == 'admin' &&
+              get(/databases/$(database)/documents/organisations/$(orgId)).data.ownerId == request.auth.uid) ||
+            isOrgAdmin(orgId) || isAdmin()
+          );
+        allow update: if isVerified() && isValidId(orgId) && isValidId(memberId) &&
+          isValidMember(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().joinedAt == existing().joinedAt &&
+          (isOrgAdmin(orgId) || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'active']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(memberId) && (isOrgAdmin(orgId) || isAdmin());
+      }
+    }
+
+    // ---- Shared Document Foundation ----
+    match /documents/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && (
+        isAdmin() ||
+        request.auth.uid == existing().ownerId ||
+        request.auth.uid in existing().collaboratorIds ||
+        isOrgMember(existing().orgId)
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.collaboratorIds
+      );
+      allow create: if isVerified() && isValidId(docId) &&
+        isValidOfficeDocument(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().updatedBy == request.auth.uid &&
+        request.auth.uid in incoming().collaboratorIds &&
+        incoming().versionNumber == 1 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isOrgMember(incoming().orgId) || isAdmin());
+
+      allow update: if isVerified() && isValidId(docId) &&
+        isValidOfficeDocument(incoming()) &&
+        incoming().orgId == existing().orgId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().kind == existing().kind &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          // Action 1: Edit content & metadata (blocked once archived or locked)
+          (
+            !existing().isArchived && !existing().isLocked &&
+            (existing().ownerId == request.auth.uid || request.auth.uid in existing().collaboratorIds) &&
+            incoming().status == existing().status &&
+            incoming().isArchived == existing().isArchived &&
+            incoming().isLocked == existing().isLocked &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'referenceNumber', 'department', 'moduleLink', 'summary',
+              'bodyContent', 'metadata', 'linkedDocId', 'versionNumber',
+              'collaboratorIds', 'updatedBy', 'updatedByName', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Submit for review or request revision
+          (
+            !existing().isArchived &&
+            (existing().ownerId == request.auth.uid || isOrgApprover(existing().orgId)) &&
+            incoming().status in ['Draft', 'Internal Review', 'Revision'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'updatedBy', 'updatedByName', 'updatedAt'
+            ])
+          ) ||
+          // Action 3: Institutional Approval / Finalisation / Distribution / Archive
+          (
+            !existing().isArchived &&
+            isOrgApprover(existing().orgId) &&
+            incoming().status in ['Approval', 'Finalisation', 'Distribution', 'Archive'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'isArchived', 'isLocked', 'retentionYears',
+              'updatedBy', 'updatedByName', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(docId) && !existing().isArchived &&
+        (existing().ownerId == request.auth.uid || isOrgAdmin(existing().orgId) || isAdmin());
+
+      // Immutable Versions
+      match /versions/{versionId} {
+        allow get: if isSignedIn() && isValidId(docId) && isValidId(versionId) && (
+          isAdmin() ||
+          isOrgMember(get(/databases/$(database)/documents/documents/$(docId)).data.orgId) ||
+          request.auth.uid in get(/databases/$(database)/documents/documents/$(docId)).data.collaboratorIds
+        );
+        allow list: if isSignedIn() && isValidId(docId) && (
+          isAdmin() ||
+          resource.data.authorId == request.auth.uid ||
+          isOrgMember(get(/databases/$(database)/documents/documents/$(docId)).data.orgId)
+        );
+        allow create: if isVerified() && isValidId(docId) && isValidId(versionId) &&
+          isValidVersion(incoming()) &&
+          incoming().orgId == get(/databases/$(database)/documents/documents/$(docId)).data.orgId &&
+          (
+            request.auth.uid == get(/databases/$(database)/documents/documents/$(docId)).data.ownerId ||
+            request.auth.uid in get(/databases/$(database)/documents/documents/$(docId)).data.collaboratorIds ||
+            isOrgMember(incoming().orgId)
+          );
+        allow update, delete: if false;
+      }
+
+      // Comments & Tracked Suggestions
+      match /comments/{commentId} {
+        allow get: if isSignedIn() && isValidId(docId) && isValidId(commentId) && (
+          isAdmin() ||
+          isOrgMember(get(/databases/$(database)/documents/documents/$(docId)).data.orgId) ||
+          (existing().visibility == 'external' &&
+            request.auth.uid in get(/databases/$(database)/documents/documents/$(docId)).data.collaboratorIds)
+        );
+        allow list: if isSignedIn() && isValidId(docId) && (
+          isAdmin() ||
+          resource.data.authorId == request.auth.uid ||
+          isOrgMember(get(/databases/$(database)/documents/documents/$(docId)).data.orgId)
+        );
+        allow create: if isVerified() && isValidId(docId) && isValidId(commentId) &&
+          isValidComment(incoming()) &&
+          incoming().authorId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().orgId == get(/databases/$(database)/documents/documents/$(docId)).data.orgId &&
+          (
+            isOrgMember(incoming().orgId) ||
+            (incoming().visibility == 'external' &&
+              request.auth.uid in get(/databases/$(database)/documents/documents/$(docId)).data.collaboratorIds)
+          );
+        allow update: if isVerified() && isValidId(docId) && isValidId(commentId) &&
+          isValidComment(incoming()) &&
+          incoming().orgId == existing().orgId &&
+          incoming().authorId == existing().authorId &&
+          incoming().createdAt == existing().createdAt &&
+          (existing().authorId == request.auth.uid || isOrgApprover(existing().orgId) || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'resolved']);
+        allow delete: if isVerified() && isValidId(docId) && isValidId(commentId) &&
+          (existing().authorId == request.auth.uid || isOrgAdmin(existing().orgId) || isAdmin());
+      }
+
+      // Approvals History (append-only)
+      match /approvals/{approvalId} {
+        allow get: if isSignedIn() && isValidId(docId) && isValidId(approvalId) &&
+          (isOrgMember(get(/databases/$(database)/documents/documents/$(docId)).data.orgId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(docId) &&
+          (resource.data.actorId == request.auth.uid ||
+            isOrgMember(get(/databases/$(database)/documents/documents/$(docId)).data.orgId) || isAdmin());
+        allow create: if isVerified() && isValidId(docId) && isValidId(approvalId) &&
+          isValidApproval(incoming()) &&
+          incoming().orgId == get(/databases/$(database)/documents/documents/$(docId)).data.orgId &&
+          isOrgMember(incoming().orgId);
+        allow update, delete: if false;
+      }
+
+      // Audit Trail (strictly append-only)
+      match /audit/{auditId} {
+        allow get: if isSignedIn() && isValidId(docId) && isValidId(auditId) &&
+          (isOrgMember(get(/databases/$(database)/documents/documents/$(docId)).data.orgId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(docId) &&
+          (resource.data.actorId == request.auth.uid ||
+            isOrgMember(get(/databases/$(database)/documents/documents/$(docId)).data.orgId) || isAdmin());
+        allow create: if isVerified() && isValidId(docId) && isValidId(auditId) &&
+          isValidAudit(incoming()) &&
+          incoming().orgId == get(/databases/$(database)/documents/documents/$(docId)).data.orgId &&
+          (isOrgMember(incoming().orgId) ||
+            request.auth.uid in get(/databases/$(database)/documents/documents/$(docId)).data.collaboratorIds);
+        allow update, delete: if false;
+      }
+    }
+
+    // ---- Correspondence Register ----
+    match /correspondence/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId) && (isOrgMember(existing().orgId) || isAdmin());
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(itemId) &&
+        isValidCorrespondence(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isOrgMember(incoming().orgId);
+      allow update: if isVerified() && isValidId(itemId) &&
+        isValidCorrespondence(incoming()) &&
+        incoming().orgId == existing().orgId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isOrgMember(existing().orgId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'counterparty', 'department', 'status', 'linkedDocId', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(itemId) &&
+        (isOrgAdmin(existing().orgId) || isAdmin());
+    }
+  }
+}

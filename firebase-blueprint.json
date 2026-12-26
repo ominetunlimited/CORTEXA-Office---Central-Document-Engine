@@ -1,0 +1,219 @@
+{
+  "entities": {
+    "Organisation": {
+      "title": "Organisation",
+      "description": "Tenant institution owning documents, templates, workflows, and integration policies.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "letterheadLine1": { "type": "string", "maxLength": 160 },
+        "letterheadLine2": { "type": "string", "maxLength": 200 },
+        "retentionYears": { "type": "number" },
+        "externalSharingAllowed": { "type": "boolean" },
+        "aiAssistEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "code", "ownerId", "retentionYears", "externalSharingAllowed", "aiAssistEnabled", "createdAt", "updatedAt"]
+    },
+    "OrganisationMember": {
+      "title": "OrganisationMember",
+      "description": "Role-based membership binding a user to a single organisation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "executive", "secretary", "finance", "reviewer", "staff"] },
+        "department": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "role", "department", "active", "joinedAt"]
+    },
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Non-PII display profile for collaborators.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "activeOrgId": { "type": "string", "maxLength": 128 },
+        "department": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["displayName", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Isolated PII profile strictly accessible only to the owning user.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "updatedAt"]
+    },
+    "OfficeDocument": {
+      "title": "OfficeDocument",
+      "description": "Unified document record shared across CORTEXA Word, Sheet, PDF, Correspondence, Approvals, and Archive.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["word", "sheet", "pdf"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "referenceNumber": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "moduleLink": {
+          "type": "string",
+          "enum": ["Documents", "Correspondence", "Executive Desk", "Secretary Desk", "Approvals", "Tasks", "Meetings", "Finance", "Reports", "Archive", "CORTEXA Connect"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Draft", "Internal Review", "Revision", "Approval", "Finalisation", "Distribution", "Archive"]
+        },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "versionNumber": { "type": "number" },
+        "isArchived": { "type": "boolean" },
+        "isLocked": { "type": "boolean" },
+        "summary": { "type": "string", "maxLength": 400 },
+        "bodyContent": { "type": "string", "maxLength": 450000 },
+        "metadata": { "type": "object" },
+        "linkedDocId": { "type": "string", "maxLength": 128 },
+        "retentionYears": { "type": "number" },
+        "collaboratorIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "kind", "title", "referenceNumber", "department", "moduleLink", "status", "ownerId", "ownerName", "updatedBy", "updatedByName", "versionNumber", "isArchived", "isLocked", "retentionYears", "collaboratorIds", "createdAt", "updatedAt"]
+    },
+    "DocumentVersion": {
+      "title": "DocumentVersion",
+      "description": "Immutable snapshot for document version history, restore, and comparison.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "versionNumber": { "type": "number" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "bodyContent": { "type": "string", "maxLength": 450000 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "versionNumber", "label", "authorId", "authorName", "bodyContent", "createdAt"]
+    },
+    "DocumentComment": {
+      "title": "DocumentComment",
+      "description": "Anchored comment or tracked suggestion separating internal and external visibility.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "anchorRef": { "type": "string", "maxLength": 120 },
+        "visibility": { "type": "string", "enum": ["internal", "external"] },
+        "kind": { "type": "string", "enum": ["comment", "suggestion"] },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "authorId", "authorName", "text", "visibility", "kind", "resolved", "createdAt"]
+    },
+    "DocumentApproval": {
+      "title": "DocumentApproval",
+      "description": "Institutional approval and lifecycle transition record.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "fromStatus": { "type": "string", "maxLength": 40 },
+        "toStatus": { "type": "string", "maxLength": 40 },
+        "decision": { "type": "string", "enum": ["submitted", "revision_requested", "approved", "distributed", "archived"] },
+        "note": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "actorId", "actorName", "fromStatus", "toStatus", "decision", "createdAt"]
+    },
+    "DocumentAuditEvent": {
+      "title": "DocumentAuditEvent",
+      "description": "Immutable append-only audit trail entry for document actions.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "detail": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "actorId", "actorName", "action", "detail", "createdAt"]
+    },
+    "CorrespondenceItem": {
+      "title": "CorrespondenceItem",
+      "description": "Official incoming or outgoing correspondence linked to a CORTEXA document record.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "direction": { "type": "string", "enum": ["incoming", "outgoing"] },
+        "referenceNumber": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "counterparty": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["Logged", "Draft Reply", "In Review", "Approved", "Dispatched", "Archived"] },
+        "linkedDocId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "direction", "referenceNumber", "subject", "counterparty", "department", "status", "ownerId", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/organisations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organisation" },
+      "description": "Tenant organisations and institutional settings."
+    },
+    "/organisations/{orgId}/members/{userId}": {
+      "schema": { "$ref": "#/entities/OrganisationMember" },
+      "description": "Tenant RBAC membership records."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Non-PII public collaborator profile."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Owner-only PII record."
+    },
+    "/documents/{docId}": {
+      "schema": { "$ref": "#/entities/OfficeDocument" },
+      "description": "Unified Shared Document Foundation records for Word, Sheet, and PDF."
+    },
+    "/documents/{docId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/DocumentVersion" },
+      "description": "Immutable document version snapshots."
+    },
+    "/documents/{docId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/DocumentComment" },
+      "description": "Anchored document comments and suggestions."
+    },
+    "/documents/{docId}/approvals/{approvalId}": {
+      "schema": { "$ref": "#/entities/DocumentApproval" },
+      "description": "Institutional workflow approval history."
+    },
+    "/documents/{docId}/audit/{auditId}": {
+      "schema": { "$ref": "#/entities/DocumentAuditEvent" },
+      "description": "Immutable audit log events."
+    },
+    "/correspondence/{itemId}": {
+      "schema": { "$ref": "#/entities/CorrespondenceItem" },
+      "description": "Official correspondence register linked to native documents."
+    }
+  }
+}

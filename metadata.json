@@ -1,0 +1,6 @@
+{
+  "name": "CORTEXA Office",
+  "description": "Native institutional document, spreadsheet, and PDF workspace with shared lifecycle workflows and external office integrations by Ominet Digital.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
