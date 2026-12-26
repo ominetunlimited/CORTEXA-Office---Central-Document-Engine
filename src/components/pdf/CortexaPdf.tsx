@@ -68,13 +68,25 @@ import {
   renderPdfPageToCanvas,
   reorderPdfPage,
   rotatePdfPage,
-  runBrowserOcr,
   searchPdfTexts,
   uint8ToBase64,
 } from '../../lib/pdfEngine';
+import {
+  AdvancedOcrResult,
+  buildReplyLetterHtml,
+  buildSearchablePdfBytes,
+  OCR_LANGUAGES,
+  OCR_PRESETS,
+  OcrLanguage,
+  OcrPreset,
+  OcrPsmMode,
+  ocrFinanceToWorkbook,
+  ocrResultsToWordHtml,
+  runAdvancedOcr,
+} from '../../lib/ocrEngine';
 import { triggerDownload } from '../../lib/wordInterop';
 import { DEFAULT_WORD_PAGE_SETUP } from '../../data/templates';
-import { createDocument, logAuditEvent, saveDocumentContent } from '../../services/documentService';
+import { createCorrespondence, createDocument, logAuditEvent, saveDocumentContent } from '../../services/documentService';
 import { ColorPalettePopover } from '../shared/ColorPalettePopover';
 import { HorizontalRuler, VerticalRuler } from '../shared/DocumentRuler';
 import { LifecyclePanel } from '../shared/LifecyclePanel';
@@ -129,7 +141,12 @@ export function CortexaPdf({ actor, org, doc, onDocUpdated, onDocCreated, onToas
   const [formFields, setFormFields] = useState<PdfFormFieldInfo[]>([]);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const [ocrProgress, setOcrProgress] = useState<number | null>(null);
-  const [ocrResult, setOcrResult] = useState<{ text: string; confidence: number } | null>(null);
+  const [ocrStage, setOcrStage] = useState<string>('');
+  const [ocrPreset, setOcrPreset] = useState<OcrPreset>('auto');
+  const [ocrLanguage, setOcrLanguage] = useState<OcrLanguage>('eng');
+  const [ocrPsm, setOcrPsm] = useState<OcrPsmMode>('auto');
+  const [ocrResult, setOcrResult] = useState<AdvancedOcrResult | null>(null);
+  const [ocrBatchResults, setOcrBatchResults] = useState<AdvancedOcrResult[]>([]);
   const [compareDiff, setCompareDiff] = useState<{ value: string; added?: boolean; removed?: boolean }[] | null>(null);
   const [showLifecycle, setShowLifecycle] = useState(false);
   const [showSaveAs, setShowSaveAs] = useState(false);
@@ -163,6 +180,7 @@ export function CortexaPdf({ actor, org, doc, onDocUpdated, onDocCreated, onToas
     setRedactionRects([]);
     setRedactionReport('');
     setOcrResult(null);
+    setOcrBatchResults([]);
     setCompareDiff(null);
     setPageNum(1);
     setPaperSize(parsed.pageSetup?.paperSize ?? 'A4');
@@ -388,26 +406,119 @@ export function CortexaPdf({ actor, org, doc, onDocUpdated, onDocCreated, onToas
 
   const handleRunOcr = async () => {
     if (!canvasRef.current) return;
-    setOcrProgress(0);
+    setOcrProgress(2);
+    setOcrStage('Preparing page…');
     setRightTab('ocr');
     try {
-      const res = await runBrowserOcr(canvasRef.current, (pct) => setOcrProgress(pct));
+      const res = await runAdvancedOcr(canvasRef.current, {
+        language: ocrLanguage,
+        psm: ocrPsm,
+        pageNumber: pageNum,
+        preprocess: { preset: ocrPreset, rotation: 0, upscale: true },
+        onProgress: (pct, stage) => {
+          setOcrProgress(pct);
+          setOcrStage(stage);
+        },
+      });
       setOcrResult(res);
+      setOcrBatchResults([res]);
       setOcrProgress(null);
-      await logAuditEvent(actor, doc.id, doc.orgId, 'pdf.ocr_completed', `OCR completed on page ${pageNum} (${res.confidence}% confidence).`);
-      onToast(`OCR completed (${res.confidence}% confidence). Review before final use.`);
+      setOcrStage('');
+      await logAuditEvent(actor, doc.id, doc.orgId, 'pdf.ocr_completed', `Advanced OCR completed on page ${pageNum} (${res.confidence}% confidence, ${res.wordCount} words).`);
+      onToast(`OCR completed (${res.confidence}% confidence, ${res.wordCount} words).`);
     } catch (err) {
       setOcrProgress(null);
+      setOcrStage('');
       onToast(`OCR failed: ${err instanceof Error ? err.message : 'Error'}`);
     }
   };
 
+  const handleRunBatchOcr = async () => {
+    if (!pdfBytes) return;
+    setRightTab('ocr');
+    setOcrProgress(1);
+    setOcrStage('Starting batch OCR…');
+    const results: AdvancedOcrResult[] = [];
+    try {
+      const offscreen = document.createElement('canvas');
+      for (let p = 1; p <= pageCount; p++) {
+        setOcrStage(`Rendering page ${p}/${pageCount}…`);
+        await renderPdfPageToCanvas(pdfBytes, p, offscreen, 1.75);
+        const res = await runAdvancedOcr(offscreen, {
+          language: ocrLanguage,
+          psm: ocrPsm,
+          pageNumber: p,
+          preprocess: { preset: ocrPreset, rotation: 0, upscale: true },
+          onProgress: (pct, st) => {
+            setOcrProgress(Math.round((((p - 1) + pct / 100) / pageCount) * 100));
+            setOcrStage(`Page ${p}/${pageCount}: ${st}`);
+          },
+        });
+        results.push(res);
+      }
+      setOcrBatchResults(results);
+      if (results.length > 0) setOcrResult(results[0]);
+      setOcrProgress(null);
+      setOcrStage('');
+      await logAuditEvent(actor, doc.id, doc.orgId, 'pdf.batch_ocr_completed', `Batch OCR completed across ${pageCount} page(s).`);
+      onToast(`Batch OCR complete across all ${pageCount} page(s).`);
+    } catch (err) {
+      setOcrProgress(null);
+      setOcrStage('');
+      onToast(`Batch OCR failed: ${err instanceof Error ? err.message : 'Error'}`);
+    }
+  };
+
+  const handleRebuildSearchablePdf = async () => {
+    if (!pdfBytes) return;
+    setOcrProgress(5);
+    setOcrStage('Building searchable OCR text layer…');
+    try {
+      const results = ocrBatchResults.length === pageCount ? ocrBatchResults : [];
+      const offscreen = document.createElement('canvas');
+      const pagesInput = [];
+      for (let p = 1; p <= pageCount; p++) {
+        await renderPdfPageToCanvas(pdfBytes, p, offscreen, 1.6);
+        let pageOcr = results.find((r) => r.pageNumber === p);
+        if (!pageOcr) {
+          pageOcr = await runAdvancedOcr(offscreen, {
+            language: ocrLanguage,
+            psm: ocrPsm,
+            pageNumber: p,
+            preprocess: { preset: ocrPreset, rotation: 0, upscale: true },
+            onProgress: (pct, st) => {
+              setOcrProgress(Math.round((((p - 1) + pct / 100) / pageCount) * 95));
+              setOcrStage(`OCR page ${p}/${pageCount}: ${st}`);
+            },
+          });
+        }
+        pagesInput.push({
+          imageDataUrl: offscreen.toDataURL('image/jpeg', 0.86),
+          text: pageOcr.cleanedText,
+          lines: pageOcr.lines,
+          sourceWidth: offscreen.width,
+          sourceHeight: offscreen.height,
+          paperSize,
+          orientation,
+        });
+      }
+      const searchableBytes = await buildSearchablePdfBytes(doc.title, pagesInput);
+      await loadBytes(searchableBytes, `${doc.title}-searchable.pdf`);
+      setOcrProgress(null);
+      setOcrStage('');
+      await logAuditEvent(actor, doc.id, doc.orgId, 'pdf.searchable_layer_built', `Built searchable OCR text layer on ${pageCount} page(s).`);
+      onToast('Searchable PDF text layer embedded! Try Ctrl+F or Search tab.');
+    } catch (err) {
+      setOcrProgress(null);
+      setOcrStage('');
+      onToast(`Searchable PDF rebuild failed: ${err instanceof Error ? err.message : 'Error'}`);
+    }
+  };
+
   const handleOcrToWord = async () => {
-    if (!ocrResult?.text) return;
-    const paragraphs = ocrResult.text
-      .split(/\r?\n\r?\n/)
-      .map((p) => `<p>${p.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`)
-      .join('');
+    const list = ocrBatchResults.length > 0 ? ocrBatchResults : ocrResult ? [ocrResult] : [];
+    if (!list.length) return;
+    const html = ocrResultsToWordHtml(list, `${doc.title} (OCR Extract)`);
     const wordDoc = await createDocument(actor, {
       orgId: org.id,
       orgCode: org.code,
@@ -415,9 +526,9 @@ export function CortexaPdf({ actor, org, doc, onDocUpdated, onDocCreated, onToas
       title: `${doc.title} (OCR Extract)`,
       department: doc.department,
       moduleLink: doc.moduleLink,
-      summary: `OCR extract from PDF page ${pageNum} (${ocrResult.confidence}% confidence — requires human review).`,
+      summary: `OCR extract from ${list.length} PDF page(s) — verify before formal approval.`,
       bodyContent: JSON.stringify({
-        html: `<p><em>OCR Draft — ${ocrResult.confidence}% confidence. Verify against source scan before approval.</em></p><hr />${paragraphs}`,
+        html,
         pageSetup: DEFAULT_WORD_PAGE_SETUP,
         trackedChanges: [],
       }),
@@ -425,6 +536,59 @@ export function CortexaPdf({ actor, org, doc, onDocUpdated, onDocCreated, onToas
       retentionYears: doc.retentionYears,
     });
     onToast(`Created editable CORTEXA Word document ${wordDoc.referenceNumber}.`);
+    onDocCreated(wordDoc, true);
+  };
+
+  const handleOcrToFinanceSheet = async () => {
+    if (!ocrResult) return;
+    const allTables = ocrBatchResults.flatMap((r) => r.tables);
+    const wb = ocrFinanceToWorkbook(ocrResult.financial, allTables, doc.title);
+    const sheetDoc = await createDocument(actor, {
+      orgId: org.id,
+      orgCode: org.code,
+      kind: 'sheet',
+      title: `${ocrResult.financial.vendor || doc.title} (${ocrResult.financial.documentType})`,
+      department: 'Finance & Accounts',
+      moduleLink: 'Finance',
+      summary: `OCR financial extract · ${ocrResult.financial.currencyCode} ${ocrResult.financial.total.toFixed(2)}`,
+      bodyContent: JSON.stringify(wb),
+      linkedDocId: doc.id,
+      retentionYears: doc.retentionYears,
+    });
+    onToast(`Sent extracted ${ocrResult.financial.documentType} to Finance (${sheetDoc.referenceNumber}).`);
+    onDocCreated(sheetDoc, true);
+  };
+
+  const handleOcrToSecretary = async () => {
+    if (!ocrResult) return;
+    const letter = ocrResult.letter;
+    const wordDoc = await createDocument(actor, {
+      orgId: org.id,
+      orgCode: org.code,
+      kind: 'word',
+      title: `Reply: ${letter.subject}`,
+      department: 'Administration & Secretariat',
+      moduleLink: 'Correspondence',
+      summary: `Word reply draft linked to scanned PDF letter from ${letter.sender}.`,
+      bodyContent: JSON.stringify({
+        html: buildReplyLetterHtml(letter, org, actor.displayName),
+        pageSetup: DEFAULT_WORD_PAGE_SETUP,
+        trackedChanges: [],
+      }),
+      linkedDocId: doc.id,
+      retentionYears: doc.retentionYears,
+    });
+    await createCorrespondence(actor, {
+      orgId: org.id,
+      direction: 'incoming',
+      referenceNumber: letter.referenceNumber || `${org.code}/IN/${new Date().getFullYear()}/${Math.floor(100 + Math.random() * 899)}`,
+      subject: letter.subject,
+      counterparty: letter.sender,
+      department: 'Administration & Secretariat',
+      status: 'Draft Reply',
+      linkedDocId: wordDoc.id,
+    });
+    onToast(`Logged incoming letter in Correspondence & opened Word reply draft.`);
     onDocCreated(wordDoc, true);
   };
 
@@ -1131,24 +1295,82 @@ export function CortexaPdf({ actor, org, doc, onDocUpdated, onDocCreated, onToas
 
             {rightTab === 'ocr' && (
               <div className="space-y-3">
-                <p className="text-[11px] text-slate-500">Runs Tesseract OCR directly in the browser on page {pageNum}. Review extracted text for accuracy.</p>
-                <button onClick={handleRunOcr} disabled={ocrProgress !== null} className="w-full py-2 rounded bg-[#0B8CD0] text-white font-semibold disabled:opacity-50">
-                  {ocrProgress !== null ? `Recognizing text (${ocrProgress}%)...` : `Run OCR on Page ${pageNum}`}
-                </button>
+                <p className="text-[11px] text-slate-500">
+                  Local browser OCR engine with preprocessing, Otsu binarization, table detection &amp; searchable PDF layer builder (offline-capable once cached).
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select
+                    aria-label="OCR enhancement preset"
+                    value={ocrPreset}
+                    onChange={(e) => setOcrPreset(e.target.value as OcrPreset)}
+                    className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#170F42] text-[11px]"
+                  >
+                    {OCR_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                  </select>
+                  <select
+                    aria-label="OCR language"
+                    value={ocrLanguage}
+                    onChange={(e) => setOcrLanguage(e.target.value as OcrLanguage)}
+                    className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#170F42] text-[11px]"
+                  >
+                    {OCR_LANGUAGES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+                  </select>
+                </div>
+                <select
+                  aria-label="OCR layout mode"
+                  value={ocrPsm}
+                  onChange={(e) => setOcrPsm(e.target.value as OcrPsmMode)}
+                  className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#170F42] text-[11px]"
+                >
+                  <option value="auto">Auto Page Segmentation</option>
+                  <option value="receipt">Receipt / Invoice / Table</option>
+                  <option value="single_block">Single Text Block</option>
+                  <option value="single_column">Single Column</option>
+                  <option value="sparse_text">Sparse Text / Forms</option>
+                </select>
+                <div className="space-y-1.5">
+                  <button onClick={handleRunOcr} disabled={ocrProgress !== null} className="w-full py-2 rounded bg-[#0B8CD0] text-white font-semibold disabled:opacity-50">
+                    {ocrProgress !== null ? `${ocrStage || 'Recognizing…'} (${ocrProgress}%)` : `OCR Page ${pageNum}`}
+                  </button>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button onClick={handleRunBatchOcr} disabled={ocrProgress !== null} className="py-1.5 rounded border border-slate-300 dark:border-slate-700 font-medium disabled:opacity-50 hover:border-[#0B8CD0]">
+                      Batch All ({pageCount})
+                    </button>
+                    <button onClick={handleRebuildSearchablePdf} disabled={ocrProgress !== null} className="py-1.5 rounded bg-[#170F42] text-[#F4F1E8] font-medium disabled:opacity-50">
+                      Searchable PDF
+                    </button>
+                  </div>
+                </div>
                 {ocrResult && (
                   <>
-                    <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
-                      Confidence: {ocrResult.confidence}% · Human verification recommended
+                    <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                      Confidence: {ocrResult.confidence}% · {ocrResult.wordCount} words{ocrBatchResults.length > 1 ? ` · ${ocrBatchResults.length} pages` : ''}
                     </div>
+                    {ocrResult.financial.isLikelyFinancial && (ocrResult.financial.total > 0 || ocrResult.financial.items.length > 0) && (
+                      <div className="p-2 rounded border border-[#0B8CD0]/30 bg-[#0B8CD0]/5 text-[11px] space-y-0.5">
+                        <div className="font-semibold text-[#170F42] dark:text-[#F4F1E8]">{ocrResult.financial.documentType.toUpperCase()}: {ocrResult.financial.vendor}</div>
+                        <div className="text-slate-600 dark:text-slate-300 tabular-nums">
+                          Total: {ocrResult.financial.currencySymbol}{ocrResult.financial.total.toFixed(2)} · {ocrResult.financial.items.length} line(s)
+                        </div>
+                      </div>
+                    )}
                     <textarea
-                      rows={9}
-                      value={ocrResult.text}
-                      onChange={(e) => setOcrResult({ ...ocrResult, text: e.target.value })}
+                      rows={8}
+                      value={ocrResult.cleanedText}
+                      onChange={(e) => setOcrResult({ ...ocrResult, cleanedText: e.target.value })}
                       className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#170F42] font-mono text-[11px]"
                     />
-                    <button onClick={handleOcrToWord} className="w-full py-2 rounded bg-[#170F42] text-[#F4F1E8] font-semibold">
-                      Send to CORTEXA Word
-                    </button>
+                    <div className="space-y-1.5">
+                      <button onClick={handleOcrToWord} className="w-full py-1.5 rounded bg-[#170F42] text-[#F4F1E8] font-semibold">
+                        Send to CORTEXA Word
+                      </button>
+                      <button onClick={handleOcrToFinanceSheet} className="w-full py-1.5 rounded border border-emerald-600 text-emerald-700 dark:text-emerald-300 font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/30">
+                        Extract to Finance / Sheet
+                      </button>
+                      <button onClick={handleOcrToSecretary} className="w-full py-1.5 rounded border border-slate-300 dark:border-slate-700 font-medium hover:border-[#0B8CD0]">
+                        Log Letter → Secretary / Reply
+                      </button>
+                    </div>
                   </>
                 )}
               </div>

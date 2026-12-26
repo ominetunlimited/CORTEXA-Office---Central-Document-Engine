@@ -36,6 +36,16 @@ import {
   WORD_THEMES,
 } from '../src/data/wpsExtras';
 import { DEFAULT_WORD_PAGE_SETUP } from '../src/data/templates';
+import {
+  buildSearchablePdfBytes,
+  cleanOcrText,
+  computeOtsuThreshold,
+  extractTablesFromOcrLines,
+  ocrFinanceToWorkbook,
+  ocrResultsToWordHtml,
+  parseFinancialDocumentFromText,
+  parseLetterFromText,
+} from '../src/lib/ocrEngine';
 import type { OfficeDocument, SheetData, WorkbookPayload } from '../src/types/office';
 
 let passed = 0;
@@ -556,6 +566,114 @@ async function run() {
     assert.ok(stats.sentences >= 2);
     assert.equal(stats.estimatedPages, 1);
     assert.equal(stats.readingTimeMin, 1);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 10. Advanced OCR Engine Parsers, Builders & Searchable PDF
+  // ---------------------------------------------------------------------------
+  await test('OCR engine: Otsu threshold, text cleanup & table extraction', () => {
+    const hist = new Array<number>(256).fill(0);
+    hist[40] = 500;
+    hist[210] = 500;
+    const t = computeOtsuThreshold(hist, 1000);
+    assert.ok(t >= 60 && t <= 200);
+
+    const cleaned = cleanOcrText('procure-\nment   |||\n\n\nreport');
+    assert.ok(cleaned.includes('procurement'));
+    assert.ok(!cleaned.includes('|||'));
+
+    const tblText = [
+      'Item          Qty   Amount',
+      'Laser Toner   2     240.00',
+      'A4 Paper Box  5     150.00',
+    ].join('\n');
+    const tables = extractTablesFromOcrLines(tblText);
+    assert.equal(tables.length, 1);
+    assert.equal(tables[0].length, 3);
+    assert.equal(tables[0][1][0], 'Laser Toner');
+  });
+
+  await test('OCR engine: financial invoice parser & Finance Sheet workbook builder', () => {
+    const invoice = [
+      'APEX OFFICE SUPPLIES LTD',
+      'TAX INVOICE',
+      'Invoice No: INV-2026-441',
+      'Date: 2026-11-18',
+      'Currency: USD',
+      'Laptop Dock      2   150.00   300.00',
+      'Ergonomic Chair  1   450.00   450.00',
+      'Subtotal: $750.00',
+      'VAT: $56.25',
+      'Total Due: $806.25',
+    ].join('\n');
+
+    const fin = parseFinancialDocumentFromText(invoice);
+    assert.equal(fin.isLikelyFinancial, true);
+    assert.equal(fin.documentType, 'invoice');
+    assert.equal(fin.vendor, 'APEX OFFICE SUPPLIES LTD');
+    assert.equal(fin.referenceNumber, 'INV-2026-441');
+    assert.equal(fin.currencyCode, 'USD');
+    assert.equal(fin.items.length, 2);
+    assert.equal(fin.tax, 56.25);
+    assert.equal(fin.total, 806.25);
+
+    const wb = ocrFinanceToWorkbook(fin, [], 'Scanned Invoice');
+    const ev2 = new WorkbookEvaluator(wb);
+    const sh = wb.sheets[0];
+    assert.equal(ev2.evaluateCell(sh, 'D8'), 300);
+    assert.equal(ev2.evaluateCell(sh, 'D9'), 450);
+    assert.equal(ev2.evaluateCell(sh, 'D11'), 750);
+    assert.equal(ev2.evaluateCell(sh, 'D13'), 806.25);
+  });
+
+  await test('OCR engine: letter parser, Word HTML converter & searchable PDF bytes', async () => {
+    const letterTxt = [
+      'Ministry of Finance & Planning',
+      'Our Ref: EXT/MIN/2026/901',
+      'Date: 12 Nov 2026',
+      'Subject: Annual Compliance Filing Notice',
+      '',
+      'Please submit your audited schedules within fourteen working days.',
+    ].join('\n');
+    const letter = parseLetterFromText(letterTxt);
+    assert.equal(letter.sender, 'Ministry of Finance & Planning');
+    assert.equal(letter.referenceNumber, 'EXT/MIN/2026/901');
+    assert.equal(letter.subject, 'Annual Compliance Filing Notice');
+
+    const html = ocrResultsToWordHtml(
+      [
+        {
+          pageNumber: 1,
+          text: letterTxt,
+          cleanedText: letterTxt,
+          confidence: 94,
+          lines: [],
+          wordCount: 20,
+          durationMs: 500,
+          imageWidth: 800,
+          imageHeight: 1100,
+          language: 'eng',
+          tables: [[['Col A', 'Col B'], ['1', '2']]],
+          financial: parseFinancialDocumentFromText(letterTxt),
+          letter,
+        },
+      ],
+      'Scanned Notice',
+    );
+    assert.ok(html.includes('<h1>Scanned Notice</h1>'));
+    assert.ok(html.includes('<table>'));
+    assert.ok(html.includes('94%'));
+
+    const pdfBytes = await buildSearchablePdfBytes('Searchable Test', [
+      {
+        text: 'CORTEXA Searchable Layer Verified',
+        paperSize: 'A4',
+        orientation: 'portrait',
+      },
+    ]);
+    const loaded = await PDFDocument.load(pdfBytes);
+    assert.equal(loaded.getPageCount(), 1);
+    assert.equal(loaded.getTitle(), 'Searchable Test');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);

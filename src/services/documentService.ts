@@ -29,6 +29,24 @@ import {
   SessionActor,
 } from '../types/office';
 import { OFFICE_TEMPLATES } from '../data/templates';
+import {
+  cacheCorrespondence,
+  cacheDocuments,
+  countSyncOps,
+  enqueueSyncOp,
+  getCachedCorrespondence,
+  getCachedDocuments,
+  listSyncOps,
+  removeSyncOp,
+  upsertCachedCorrespondence,
+  upsertCachedDocument,
+} from '../lib/offlineStore';
+
+function isNetworkUnavailable(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return msg.includes('offline') || msg.includes('network') || msg.includes('unavailable') || msg.includes('failed to fetch');
+}
 
 const LOCAL_PREFIX = 'cortexa_office_v1_';
 
@@ -93,6 +111,87 @@ export function clearOfflineDraft(docId: string): void {
 export function getPendingDraftCount(): number {
   const drafts = loadLocal<Record<string, OfflineDraft>>('offline_drafts', {});
   return Object.keys(drafts).length;
+}
+
+export async function getPendingSyncCount(): Promise<number> {
+  const queued = await countSyncOps();
+  return queued + getPendingDraftCount();
+}
+
+export async function flushSyncQueue(actor: SessionActor): Promise<{ synced: number; failed: number }> {
+  if (actor.mode !== 'firebase' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return { synced: 0, failed: 0 };
+  }
+  const ops = await listSyncOps();
+  let synced = 0;
+  let failed = 0;
+  for (const op of ops) {
+    try {
+      if (op.type === 'create_doc') {
+        const record = op.payload.record as OfficeDocument;
+        await setDoc(doc(db, 'documents', record.id), {
+          orgId: record.orgId,
+          kind: record.kind,
+          title: record.title,
+          referenceNumber: record.referenceNumber,
+          department: record.department,
+          moduleLink: record.moduleLink,
+          status: record.status,
+          ownerId: record.ownerId,
+          ownerName: record.ownerName,
+          updatedBy: record.updatedBy,
+          updatedByName: record.updatedByName,
+          versionNumber: record.versionNumber,
+          isArchived: record.isArchived,
+          isLocked: record.isLocked,
+          summary: record.summary || '',
+          bodyContent: record.bodyContent,
+          ...(record.linkedDocId ? { linkedDocId: record.linkedDocId } : {}),
+          retentionYears: record.retentionYears,
+          collaboratorIds: record.collaboratorIds,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else if (op.type === 'save_doc') {
+        const docId = op.payload.docId as string;
+        const patch = op.payload.patch as Record<string, unknown>;
+        await updateDoc(doc(db, 'documents', docId), {
+          ...patch,
+          updatedBy: actor.uid,
+          updatedByName: actor.displayName,
+          updatedAt: serverTimestamp(),
+        });
+        clearOfflineDraft(docId);
+      } else if (op.type === 'create_corr') {
+        const record = op.payload.record as CorrespondenceItem;
+        await setDoc(doc(db, 'correspondence', record.id), {
+          orgId: record.orgId,
+          direction: record.direction,
+          referenceNumber: record.referenceNumber,
+          subject: record.subject,
+          counterparty: record.counterparty,
+          department: record.department,
+          status: record.status,
+          ...(record.linkedDocId ? { linkedDocId: record.linkedDocId } : {}),
+          ownerId: actor.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else if (op.type === 'link_corr') {
+        const corrId = op.payload.corrId as string;
+        await updateDoc(doc(db, 'correspondence', corrId), {
+          linkedDocId: op.payload.linkedDocId,
+          status: op.payload.status,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await removeSyncOp(op.opId);
+      synced++;
+    } catch {
+      failed++;
+    }
+  }
+  return { synced, failed };
 }
 
 export function makeDefaultOrg(actor: SessionActor): Organisation {
@@ -469,9 +568,14 @@ export async function updateOrganisationPolicy(
 
 export async function listDocuments(actor: SessionActor, orgId: string): Promise<OfficeDocument[]> {
   if (actor.mode === 'local') {
-    return loadLocal<OfficeDocument[]>('documents', [])
+    const docs = loadLocal<OfficeDocument[]>('documents', [])
       .filter((d) => d.orgId === orgId)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    void cacheDocuments(docs);
+    return docs;
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return getCachedDocuments(orgId);
   }
   try {
     const q = query(
@@ -480,7 +584,7 @@ export async function listDocuments(actor: SessionActor, orgId: string): Promise
       limit(100),
     );
     const snap = await getDocs(q);
-    return snap.docs
+    const docs = snap.docs
       .map((d) => {
         const x = d.data();
         return {
@@ -511,7 +615,12 @@ export async function listDocuments(actor: SessionActor, orgId: string): Promise
       })
       .filter((d) => d.orgId === orgId)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    void cacheDocuments(docs);
+    return docs;
   } catch (err) {
+    if (isNetworkUnavailable(err)) {
+      return getCachedDocuments(orgId);
+    }
     handleFirestoreError(err, OperationType.LIST, 'documents');
   }
 }
@@ -590,6 +699,12 @@ export async function createDocument(actor: SessionActor, input: CreateDocInput)
     return record;
   }
 
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    await upsertCachedDocument(record);
+    await enqueueSyncOp({ type: 'create_doc', orgId: record.orgId, payload: { record } });
+    return record;
+  }
+
   try {
     await setDoc(doc(db, 'documents', id), {
       orgId: record.orgId,
@@ -624,9 +739,15 @@ export async function createDocument(actor: SessionActor, input: CreateDocInput)
       summary: 'Initial document created.',
       createdAt: serverTimestamp(),
     });
+    await upsertCachedDocument(record);
     await logAuditEvent(actor, record.id, record.orgId, 'document.created', `Created ${record.kind.toUpperCase()} "${record.title}".`);
     return record;
   } catch (err) {
+    if (isNetworkUnavailable(err)) {
+      await upsertCachedDocument(record);
+      await enqueueSyncOp({ type: 'create_doc', orgId: record.orgId, payload: { record } });
+      return record;
+    }
     handleFirestoreError(err, OperationType.CREATE, `documents/${id}`);
   }
 }
@@ -686,6 +807,26 @@ export async function saveDocumentContent(
     return next;
   }
 
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    await upsertCachedDocument(next);
+    await enqueueSyncOp({
+      type: 'save_doc',
+      orgId: current.orgId,
+      payload: {
+        docId: current.id,
+        patch: {
+          title: next.title,
+          bodyContent: next.bodyContent,
+          department: next.department,
+          moduleLink: next.moduleLink,
+          summary: next.summary,
+          versionNumber: nextVersion,
+        },
+      },
+    });
+    return next;
+  }
+
   try {
     await updateDoc(doc(db, 'documents', current.id), {
       title: next.title,
@@ -711,9 +852,29 @@ export async function saveDocumentContent(
       });
       await logAuditEvent(actor, current.id, current.orgId, 'version.saved', `Saved v${nextVersion}: ${patch.createVersionLabel}`);
     }
+    await upsertCachedDocument(next);
     clearOfflineDraft(current.id);
     return next;
   } catch (err) {
+    await upsertCachedDocument(next);
+    if (isNetworkUnavailable(err)) {
+      await enqueueSyncOp({
+        type: 'save_doc',
+        orgId: current.orgId,
+        payload: {
+          docId: current.id,
+          patch: {
+            title: next.title,
+            bodyContent: next.bodyContent,
+            department: next.department,
+            moduleLink: next.moduleLink,
+            summary: next.summary,
+            versionNumber: nextVersion,
+          },
+        },
+      });
+      return next;
+    }
     saveOfflineDraft({
       docId: current.id,
       baseVersion: current.versionNumber,
@@ -974,15 +1135,23 @@ export async function logAuditEvent(
 
 export async function listCorrespondence(actor: SessionActor, orgId: string): Promise<CorrespondenceItem[]> {
   if (actor.mode === 'local') {
-    return loadLocal<CorrespondenceItem[]>('correspondence', []).filter((c) => c.orgId === orgId);
+    const items = loadLocal<CorrespondenceItem[]>('correspondence', []).filter((c) => c.orgId === orgId);
+    void cacheCorrespondence(items);
+    return items;
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return getCachedCorrespondence(orgId);
   }
   try {
     const q = query(collection(db, 'correspondence'), where('ownerId', '==', actor.uid), limit(100));
     const snap = await getDocs(q);
-    return snap.docs
+    const items = snap.docs
       .map((d) => ({ id: d.id, ...d.data(), createdAt: toIso(d.data().createdAt), updatedAt: toIso(d.data().updatedAt) } as CorrespondenceItem))
       .filter((c) => c.orgId === orgId);
+    void cacheCorrespondence(items);
+    return items;
   } catch (err) {
+    if (isNetworkUnavailable(err)) return getCachedCorrespondence(orgId);
     handleFirestoreError(err, OperationType.LIST, 'correspondence');
   }
 }
@@ -1003,6 +1172,12 @@ export async function createCorrespondence(
   if (actor.mode === 'local') {
     const list = loadLocal<CorrespondenceItem[]>('correspondence', []);
     saveLocal('correspondence', [record, ...list]);
+    void upsertCachedCorrespondence(record);
+    return record;
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    await upsertCachedCorrespondence(record);
+    await enqueueSyncOp({ type: 'create_corr', orgId: record.orgId, payload: { record } });
     return record;
   }
   try {
@@ -1019,8 +1194,14 @@ export async function createCorrespondence(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    void upsertCachedCorrespondence(record);
     return record;
   } catch (err) {
+    if (isNetworkUnavailable(err)) {
+      await upsertCachedCorrespondence(record);
+      await enqueueSyncOp({ type: 'create_corr', orgId: record.orgId, payload: { record } });
+      return record;
+    }
     handleFirestoreError(err, OperationType.CREATE, `correspondence/${id}`);
   }
 }
@@ -1040,6 +1221,10 @@ export async function linkCorrespondenceDoc(
     );
     return;
   }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    await enqueueSyncOp({ type: 'link_corr', orgId: 'active', payload: { corrId, linkedDocId, status } });
+    return;
+  }
   try {
     await updateDoc(doc(db, 'correspondence', corrId), {
       linkedDocId,
@@ -1047,6 +1232,10 @@ export async function linkCorrespondenceDoc(
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
+    if (isNetworkUnavailable(err)) {
+      await enqueueSyncOp({ type: 'link_corr', orgId: 'active', payload: { corrId, linkedDocId, status } });
+      return;
+    }
     handleFirestoreError(err, OperationType.UPDATE, `correspondence/${corrId}`);
   }
 }

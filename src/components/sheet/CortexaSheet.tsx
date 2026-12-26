@@ -46,6 +46,7 @@ import {
   RectangleHorizontal,
   RectangleVertical,
   Save,
+  ScanText,
   ShieldCheck,
   Snowflake,
   Strikethrough,
@@ -97,6 +98,7 @@ import { logAuditEvent, saveDocumentContent, saveOfflineDraft } from '../../serv
 import { DocumentEngine } from '../../services/documentEngine';
 import { ColorPalettePopover } from '../shared/ColorPalettePopover';
 import { LifecyclePanel } from '../shared/LifecyclePanel';
+import { OcrCaptureModal } from '../shared/OcrCaptureModal';
 import { SaveAsModal } from '../shared/SaveAsModal';
 import { speakText, stopSpeaking } from '../../data/wpsExtras';
 
@@ -185,6 +187,7 @@ export function CortexaSheet({ actor, org, doc, onDocUpdated, onDocCreated, onTo
   const [valOptions, setValOptions] = useState('Approved, Pending, Returned');
   const [valMin, setValMin] = useState('0');
   const [valMax, setValMax] = useState('1000000');
+  const [showOcrModal, setShowOcrModal] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const readOnly = doc.isArchived || doc.isLocked;
@@ -1050,6 +1053,9 @@ export function CortexaSheet({ actor, org, doc, onDocUpdated, onDocCreated, onTo
             <button onClick={handlePromptCellComment} disabled={readOnly} className="flex items-center gap-1 px-2 py-1 rounded hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40">
               <MessageSquarePlus className="w-3.5 h-3.5" /> Comment
             </button>
+            <button onClick={() => setShowOcrModal(true)} disabled={readOnly} className="flex items-center gap-1 px-2 py-1 rounded bg-[#0B8CD0]/15 text-[#0B8CD0] hover:bg-[#0B8CD0]/25 font-medium disabled:opacity-40 whitespace-nowrap">
+              <ScanText className="w-3.5 h-3.5" /> Scan Receipt / Image
+            </button>
             <span className="h-4 w-px bg-slate-300 dark:bg-slate-700 mx-1" />
             <span className="text-[11px] font-medium text-slate-500">Currency Symbol:</span>
             <select
@@ -1199,6 +1205,9 @@ export function CortexaSheet({ actor, org, doc, onDocUpdated, onDocCreated, onTo
             </button>
             <button onClick={() => setShowValidationModal(true)} className="flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700">
               <ShieldCheck className="w-3.5 h-3.5 text-[#0B8CD0]" /> Data Validation ({activeSheet.validations.length})
+            </button>
+            <button onClick={() => setShowOcrModal(true)} disabled={readOnly} className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#0B8CD0]/15 text-[#0B8CD0] font-medium disabled:opacity-40">
+              <ScanText className="w-3.5 h-3.5" /> Import Receipt / Table (OCR)
             </button>
           </>
         )}
@@ -2001,6 +2010,26 @@ export function CortexaSheet({ actor, org, doc, onDocUpdated, onDocCreated, onTo
         onClose={() => setShowSaveAs(false)}
         onCloned={(created) => onDocCreated(created, true)}
         onToast={onToast}
+      />
+
+      <OcrCaptureModal
+        open={showOcrModal}
+        mode="sheet"
+        onClose={() => setShowOcrModal(false)}
+        onToast={onToast}
+        onInsertSheetWorkbook={(ocrWb, res) => {
+          const importedSheet = {
+            ...ocrWb.sheets[0],
+            id: `sheet-ocr-${Date.now().toString(36)}`,
+            name: `OCR ${workbook.sheets.length + 1}`,
+          };
+          mutateWorkbook((prev) => ({
+            ...prev,
+            sheets: [...prev.sheets, importedSheet],
+            activeSheetId: importedSheet.id,
+          }));
+          onToast(`Added OCR worksheet (${res.financial.currencyCode} ${res.financial.total.toFixed(2)}).`);
+        }}
       />
     </div>
   );

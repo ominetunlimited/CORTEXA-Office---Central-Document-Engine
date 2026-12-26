@@ -18,6 +18,7 @@ import {
   Menu,
   Moon,
   Plug2,
+  ScanText,
   ShieldCheck,
   Sun,
   Wallet,
@@ -36,13 +37,17 @@ import {
 } from './types/office';
 import {
   bootstrapOrganisation,
+  flushSyncQueue,
   getPendingDraftCount,
+  getPendingSyncCount,
   listCorrespondence,
   listDocuments,
 } from './services/documentService';
 import { DocumentEngine } from './services/documentEngine';
 import { canAccessDocument, mapHostIdentityToActor } from './services/authBridge';
 import { CortexaMark, ErrorBoundary } from './components/shared/BrandAndError';
+import { OfflineSyncBadge, PWAInstallButton } from './components/shared/PwaControls';
+import { ScanPrintCenter } from './components/scan/ScanPrintCenter';
 import { CortexaWord } from './components/word/CortexaWord';
 import { CortexaSheet } from './components/sheet/CortexaSheet';
 import { CortexaPdf } from './components/pdf/CortexaPdf';
@@ -87,6 +92,7 @@ const NAV_GROUPS: NavGroup[] = [
       { key: 'word', label: 'CORTEXA Word', icon: FileText },
       { key: 'sheet', label: 'CORTEXA Sheet', icon: FileSpreadsheet },
       { key: 'pdf', label: 'CORTEXA PDF', icon: FileType2 },
+      { key: 'scan', label: 'Scan & Print', icon: ScanText },
       { key: 'templates', label: 'Templates', icon: FolderKanban },
     ],
   },
@@ -117,6 +123,8 @@ function CortexaApp() {
   const [mobileMenu, setMobileMenu] = useState(false);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [syncingQueue, setSyncingQueue] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -188,12 +196,48 @@ function CortexaApp() {
     }
   };
 
+  const refreshSyncCount = async () => {
+    setPendingSyncCount(await getPendingSyncCount());
+  };
+
+  const handleManualSync = async () => {
+    if (!actor || syncingQueue) return;
+    setSyncingQueue(true);
+    try {
+      const res = await flushSyncQueue(actor);
+      await refreshSyncCount();
+      if (res.synced > 0) {
+        showToast(`Synced ${res.synced} offline change(s) to cloud.`);
+        void loadWorkspace(actor);
+      } else if (res.failed > 0) {
+        showToast(`${res.failed} queued item(s) still waiting to sync.`);
+      }
+    } finally {
+      setSyncingQueue(false);
+    }
+  };
+
   useEffect(() => {
     if (actor) {
       void loadWorkspace(actor);
+      void refreshSyncCount();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actor?.uid, actor?.mode]);
+
+  useEffect(() => {
+    const onQueueChange = () => void refreshSyncCount();
+    const onBackOnline = () => {
+      if (actor?.mode === 'firebase') void handleManualSync();
+    };
+    window.addEventListener('cortexa-sync-queue-changed', onQueueChange);
+    window.addEventListener('online', onBackOnline);
+    return () => {
+      window.removeEventListener('cortexa-sync-queue-changed', onQueueChange);
+      window.removeEventListener('online', onBackOnline);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actor]);
 
   const enterLocalSandbox = () => {
     setActor(
@@ -499,6 +543,12 @@ function CortexaApp() {
                   ))}
               </select>
             )}
+            <OfflineSyncBadge
+              pendingCount={pendingSyncCount}
+              syncing={syncingQueue}
+              onSyncNow={() => void handleManualSync()}
+            />
+            <PWAInstallButton />
             <button
               onClick={() => setDark((d) => !d)}
               className="p-2 rounded-md border border-slate-200 dark:border-slate-700 text-[#170F42] dark:text-[#F4F1E8] hover:bg-slate-50 dark:hover:bg-slate-800"
@@ -613,6 +663,15 @@ function CortexaApp() {
             ) : (
               <EmptyEditorState kind="pdf" onCreate={() => handleCreateBlank('pdf')} />
             )
+          ) : section === 'scan' ? (
+            <ScanPrintCenter
+              actor={actor}
+              org={org}
+              documents={documents}
+              onDocCreated={handleDocCreated}
+              onRefreshCorrespondence={() => void loadWorkspace(actor)}
+              onToast={showToast}
+            />
           ) : section === 'correspondence' ? (
             <CorrespondenceView
               actor={actor}

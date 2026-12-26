@@ -33,6 +33,7 @@ export type NavSection =
   | 'word'
   | 'sheet'
   | 'pdf'
+  | 'scan'
   | 'correspondence'
   | 'meetings'
   | 'finance'

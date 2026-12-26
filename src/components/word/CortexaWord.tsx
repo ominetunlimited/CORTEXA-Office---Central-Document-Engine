@@ -58,6 +58,7 @@ import {
   RemoveFormatting,
   Ruler,
   Save,
+  ScanText,
   Scissors,
   Search,
   SeparatorHorizontal,
@@ -115,6 +116,7 @@ import { SaveAsModal } from '../shared/SaveAsModal';
 import { WritingIntelligencePanel } from '../shared/WritingIntelligencePanel';
 import { ColorPalettePopover } from '../shared/ColorPalettePopover';
 import { HorizontalRuler, VerticalRuler } from '../shared/DocumentRuler';
+import { OcrCaptureModal } from '../shared/OcrCaptureModal';
 import { PageBreakNode, ParagraphFormat } from '../../lib/wordExtensions';
 import {
   FONT_SIZE_PT_OPTIONS,
@@ -268,6 +270,7 @@ export function CortexaWord({ actor, org, doc, onDocUpdated, onDocCreated, onToa
   const [thesaurusQuery, setThesaurusQuery] = useState('approve');
   const [showCompareModal, setShowCompareModal] = useState(false);
   const [compareInputText, setCompareInputText] = useState('');
+  const [showOcrModal, setShowOcrModal] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -1247,6 +1250,13 @@ export function CortexaWord({ actor, org, doc, onDocUpdated, onDocCreated, onToa
                 >
                   <FilePlus2 className="w-3.5 h-3.5" /> Blank Page
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setShowOcrModal(true)}
+                  className="flex items-center gap-1 px-2 py-1 rounded bg-[#0B8CD0]/15 text-[#0B8CD0] hover:bg-[#0B8CD0]/25 font-medium whitespace-nowrap"
+                >
+                  <ScanText className="w-3.5 h-3.5" /> Picture to Word
+                </button>
 
                 <div className="relative">
                   <button
@@ -1718,6 +1728,7 @@ export function CortexaWord({ actor, org, doc, onDocUpdated, onDocCreated, onToa
                 <button type="button" onClick={() => handleExport('odt')} className="px-2 py-1 rounded hover:bg-slate-200 dark:hover:bg-slate-700">Export ODT</button>
                 <button type="button" onClick={() => handleExport('epub')} className="px-2 py-1 rounded hover:bg-slate-200 dark:hover:bg-slate-700">Export EPUB</button>
                 <button type="button" onClick={handleCreateLinkedPdf} className="flex items-center gap-1 px-2 py-1 rounded hover:bg-slate-200 dark:hover:bg-slate-700"><FileOutput className="w-3.5 h-3.5" /> To PDF Record</button>
+                <button type="button" onClick={() => setShowOcrModal(true)} className="flex items-center gap-1 px-2 py-1 rounded bg-[#0B8CD0]/15 text-[#0B8CD0] font-medium"><ScanText className="w-3.5 h-3.5" /> Picture to Word (OCR)</button>
                 <button type="button" onClick={() => setShowMailMerge(true)} className="flex items-center gap-1 px-2 py-1 rounded hover:bg-slate-200 dark:hover:bg-slate-700"><Mail className="w-3.5 h-3.5" /> Mail Merge</button>
                 <button type="button" onClick={() => window.print()} className="flex items-center gap-1 px-2 py-1 rounded hover:bg-slate-200 dark:hover:bg-slate-700"><Printer className="w-3.5 h-3.5" /> Print</button>
               </>
@@ -2285,6 +2296,18 @@ export function CortexaWord({ actor, org, doc, onDocUpdated, onDocCreated, onToa
         onClose={() => setShowSaveAs(false)}
         onCloned={(created) => onDocCreated(created, true)}
         onToast={onToast}
+      />
+
+      <OcrCaptureModal
+        open={showOcrModal}
+        mode="word"
+        onClose={() => setShowOcrModal(false)}
+        onToast={onToast}
+        onInsertWordHtml={(html) => {
+          editor.chain().focus().insertContent(sanitizeHtml(html)).run();
+          setDirty(true);
+          onToast('Inserted OCR text & tables into document.');
+        }}
       />
     </div>
   );

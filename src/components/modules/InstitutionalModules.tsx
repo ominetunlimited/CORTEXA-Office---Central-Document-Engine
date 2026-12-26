@@ -14,6 +14,7 @@ import {
   Globe2,
   Lock,
   Plus,
+  ScanText,
   Search,
   ShieldCheck,
   Trash2,
@@ -34,12 +35,16 @@ import {
 import { ENGINE_LICENSES, OFFICE_TEMPLATES } from '../../data/templates';
 import {
   createCorrespondence,
+  createDocument,
   deleteDocument,
   linkCorrespondenceDoc,
   transitionDocumentStatus,
 } from '../../services/documentService';
 import { DocumentEngine } from '../../services/documentEngine';
 import { canApproveRole, canDeleteDocument } from '../../services/authBridge';
+import { DEFAULT_WORD_PAGE_SETUP } from '../../data/templates';
+import { buildReplyLetterHtml, ocrFinanceToWorkbook } from '../../lib/ocrEngine';
+import { OcrCaptureModal } from '../shared/OcrCaptureModal';
 
 export interface CreateContextOptions {
   kind: DocumentKind;
@@ -155,6 +160,12 @@ export function WorkspaceOverview({
             className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-[#0B8CD0] text-white hover:bg-[#0977b3] whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" /> New Workbook
+          </button>
+          <button
+            onClick={() => onNavigate('scan')}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#0B8CD0]/50 text-[#0B8CD0] bg-white dark:bg-[#120C34] hover:bg-[#0B8CD0]/10 whitespace-nowrap shrink-0"
+          >
+            <ScanText className="w-3.5 h-3.5" /> Scan &amp; Print
           </button>
           <button
             onClick={() => onCreateBlank('pdf')}
@@ -434,12 +445,20 @@ export function SecretaryDeskView({
             Rapid drafting for official letters, memoranda, circulars, and minutes powered by CORTEXA Word.
           </p>
         </div>
-        <button
-          onClick={() => onNavigate('correspondence')}
-          className="px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#120C34] text-[#170F42] dark:text-[#F4F1E8] whitespace-nowrap"
-        >
-          Open Correspondence Register ({correspondence.length})
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={() => onNavigate('scan')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-[#0B8CD0] text-white whitespace-nowrap"
+          >
+            <ScanText className="w-3.5 h-3.5" /> Scan Incoming Letter
+          </button>
+          <button
+            onClick={() => onNavigate('correspondence')}
+            className="px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#120C34] text-[#170F42] dark:text-[#F4F1E8] whitespace-nowrap"
+          >
+            Open Correspondence Register ({correspondence.length})
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -528,6 +547,7 @@ export function CorrespondenceView({
   const [department, setDepartment] = useState(DEPARTMENTS[1]);
   const [linkedDocId, setLinkedDocId] = useState('');
   const [showForm, setShowForm] = useState(false);
+  const [showScanModal, setShowScanModal] = useState(false);
 
   const handleCreate = async () => {
     if (!subject.trim() || !counterparty.trim()) return;
@@ -584,7 +604,13 @@ export function CorrespondenceView({
             Official incoming and outgoing letters with direct CORTEXA Word drafting and PDF snapshot conversion.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={() => setShowScanModal(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border border-[#0B8CD0] text-[#0B8CD0] hover:bg-[#0B8CD0]/10 whitespace-nowrap"
+          >
+            <ScanText className="w-3.5 h-3.5" /> Scan Letter (OCR)
+          </button>
           <button
             onClick={() =>
               void onCreateFromContext({
@@ -687,6 +713,42 @@ export function CorrespondenceView({
           </table>
         </div>
       </div>
+      <OcrCaptureModal
+        open={showScanModal}
+        mode="secretary"
+        onClose={() => setShowScanModal(false)}
+        onToast={onToast}
+        onResult={async (res) => {
+          const parsed = res.letter;
+          const wordDoc = await createDocument(actor, {
+            orgId: org.id,
+            orgCode: org.code,
+            kind: 'word',
+            title: `Reply: ${parsed.subject}`,
+            department: 'Administration & Secretariat',
+            moduleLink: 'Correspondence',
+            summary: `Draft reply from scanned incoming letter (${parsed.sender}).`,
+            bodyContent: JSON.stringify({
+              html: buildReplyLetterHtml(parsed, org, actor.displayName),
+              pageSetup: DEFAULT_WORD_PAGE_SETUP,
+              trackedChanges: [],
+            }),
+          });
+          await createCorrespondence(actor, {
+            orgId: org.id,
+            direction: 'incoming',
+            referenceNumber: parsed.referenceNumber || `${org.code}/IN/${new Date().getFullYear()}/${Math.floor(100 + Math.random() * 899)}`,
+            subject: parsed.subject,
+            counterparty: parsed.sender,
+            department: 'Administration & Secretariat',
+            status: 'Draft Reply',
+            linkedDocId: wordDoc.id,
+          });
+          onRefresh();
+          onDocCreated(wordDoc, true);
+          onToast('Logged scanned letter & opened Word reply draft.');
+        }}
+      />
     </div>
   );
 }
@@ -783,6 +845,7 @@ export function FinanceView({
   onToast: (msg: string) => void;
 }) {
   const finDocs = documents.filter((d) => d.moduleLink === 'Finance' || d.department === 'Finance & Accounts' || d.department === 'Procurement');
+  const [showReceiptScan, setShowReceiptScan] = useState(false);
 
   const snapshotPdf = async (doc: OfficeDocument) => {
     try {
@@ -804,6 +867,12 @@ export function FinanceView({
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={() => setShowReceiptScan(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border border-emerald-600 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap"
+          >
+            <ScanText className="w-3.5 h-3.5" /> Scan Receipt / Invoice
+          </button>
           <button
             onClick={() =>
               void onCreateFromContext({
@@ -864,6 +933,26 @@ export function FinanceView({
           <div className="p-8 text-center text-slate-500">No finance or procurement workbooks yet.</div>
         )}
       </div>
+      <OcrCaptureModal
+        open={showReceiptScan}
+        mode="finance"
+        onClose={() => setShowReceiptScan(false)}
+        onToast={onToast}
+        onInsertSheetWorkbook={async (wb, res) => {
+          const sheetDoc = await createDocument(actor, {
+            orgId: org.id,
+            orgCode: org.code,
+            kind: 'sheet',
+            title: `${res.financial.vendor} (${res.financial.documentType})`,
+            department: 'Finance & Accounts',
+            moduleLink: 'Finance',
+            summary: `OCR extracted ${res.financial.currencyCode} ${res.financial.total.toFixed(2)}`,
+            bodyContent: JSON.stringify(wb || ocrFinanceToWorkbook(res.financial, res.tables, 'Scanned Receipt')),
+          });
+          onDocCreated(sheetDoc, true);
+          onToast(`Created Finance workbook ${sheetDoc.referenceNumber} from scanned ${res.financial.documentType}.`);
+        }}
+      />
     </div>
   );
 }
